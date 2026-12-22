@@ -1,643 +1,204 @@
-// --- Configuration & Constants ---
-const config = {
-    longPress: 3000,
-    repeatInterval: 2000,
-    enterLongPress: 6000
-};
+'use strict';
+const $ = id => document.getElementById(id);
+const voice = NarbeVoiceManager, scan = NarbeScanManager;
+const graphics = NarbeGraphics.openGame('bennystictactoe');
+const themes = ['Default','Ocean','Midnight','Forest','Sunset','Lavender','Mint','Dark Blue'];
+const basicColors = ['Red','Orange','Yellow','Lime','Green','Teal','Cyan','Blue','Purple','Magenta','Pink','White','Gray','Black'];
+const focusColors = ['Gold','Yellow','White','Cyan','Lime','Magenta','Red','Orange','Pink','Gold','DeepSkyBlue','SpringGreen','Violet'];
+const systemMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const state = { mode:'menu', gameMode:'two', turn:'X', board:Array(9).fill(''), revision:0 };
+let cpuTimer, effects, choice;
+const winLines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+const winningLine = b => winLines.find(([a,c,d]) => b[a] && b[a] === b[c] && b[a] === b[d]);
+function checkWinResult(board) {
+    const line = winningLine(board);
+    return line ? board[line[0]] : null;
+}
 
-const themes = [
-    { name: 'Default', bg: 'linear-gradient(135deg, #ff4b1f, #ff9068)' },
-    { name: 'Ocean', bg: 'linear-gradient(135deg, #2193b0, #6dd5ed)' },
-    { name: 'Midnight', bg: 'linear-gradient(135deg, #232526, #414345)' },
-    { name: 'Forest', bg: 'linear-gradient(135deg, #134e5e, #71b280)' },
-    { name: 'Sunset', bg: 'linear-gradient(135deg, #f12711, #f5af19)' },
-    { name: 'Lavender', bg: 'linear-gradient(135deg, #834d9b, #d04ed6)' },
-    { name: 'Mint', bg: 'linear-gradient(135deg, #00b09b, #96c93d)' },
-    { name: 'Dark Blue', bg: 'linear-gradient(135deg, #0f2027, #203a43, #2c5364)' }
-];
-
-const basicColors = [
-    'Red', 'Orange', 'Yellow', 'Lime', 'Green', 'Teal', 'Cyan', 'Blue', 'Purple', 'Magenta', 'Pink', 'White', 'Gray', 'Black'
-];
-
-const highlightColors = [
-    'Theme Default', 'Yellow', 'White', 'Cyan', 'Lime', 'Magenta', 'Red', 'Orange', 'Pink', 'Gold', 'DeepSkyBlue', 'SpringGreen', 'Violet'
-];
-
-// Note: Scan speeds are now managed by NarbeScanManager
-
-const gameStats = {
-    single: { wins: 0, losses: 0, ties: 0 },
-    two: { p1Wins: 0, p2Wins: 0, ties: 0 }
-};
-
-// --- State Management ---
-const state = {
-    mode: 'menu', // menu, game, pause, gameover
-    menuState: 'main', 
-    gameMode: 'single',
-    menuIndex: 0,
-    pauseIndex: 0,
-    gameoverIndex: 0,
-    pauseMenuState: 'main', // main, settings
-    
-    // Game State
-    turn: 'X',
-    board: Array(9).fill(""),
-    scanIndex: 0,
-    computerThinking: false,
-    
-    // Input State
-    input: {
-        spaceHeld: false,
-        enterHeld: false,
-        spaceTime: 0,
-        enterTime: 0,
-        pauseTriggered: false
-    },
-    timers: {
-        space: null,
-        enter: null,
-        spaceRepeat: null,
-        enterRepeat: null,
-        autoScan: null
-    }
-};
-
+// Only this game writes these records. Hub speech and scanning belong to the managers.
+// Read scores separately so a corrupt preference cannot discard a player's wins.
+function read(key) {
+    try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; }
+}
+function save(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Session only */ }
+}
 const settings = {
-    themeIndex: 0,
-    tts: true,
-    locationTTS: false,
-    sound: true,
-    voiceIndex: 0,
-    p1Color: 'Red',
-    p2Color: 'Blue',
-    
-    // New Settings
-    scanSpeedIndex: 0, // 0 = Off
-    highlightColorIndex: 0, // 0 = Theme Default (Yellow generally)
-    highlightStyle: 'outline' // 'outline' or 'full'
+    experience:'immersive', reduced:systemMotion.matches, contrast:false, numbers:true,
+    themeIndex:0, locationTTS:false, sound:true, p1Color:'Red', p2Color:'Blue',
+    highlightColorIndex:0, highlightStyle:'outline'
 };
-
-// --- Initialization ---
-
-function init() {
-    loadSettings();
-    applyTheme();
-    setupInput();
-    createDOMStructure();
-    
-    // Scan Manager Integration
-    if (window.NarbeScanManager) {
-        window.NarbeScanManager.subscribe(() => {
-             // If currently active and auto scan is on, restart it to pick up new speed
-             if (window.NarbeScanManager.getSettings().autoScan) {
-                 startAutoScan();
-             } else {
-                 stopAutoScan();
-             }
-             // Refresh definition of current menu item if it displays speed/status
-             if(state.mode === 'menu' && state.menuState === 'settings') refreshMenu();
-             if(state.mode === 'pause' && state.pauseMenuState === 'settings') refreshPauseMenu();
-        });
-        
-        // Initial check
-        if (!window.NarbeScanManager.getSettings().autoScan) {
-            stopAutoScan();
-        }
-    }
-
-    showMainMenu();
+const saved = read('tictactoe_settings');
+for (const [key,value] of Object.entries(settings)) {
+    if (typeof saved[key] === typeof value && (typeof value === 'boolean' ||
+       ({experience:['classic','immersive'],themeIndex:themes.map((_,i)=>i),
+         highlightColorIndex:focusColors.map((_,i)=>i),highlightStyle:['outline','full'],
+         p1Color:basicColors,p2Color:basicColors})[key]?.includes(saved[key]))) settings[key] = saved[key];
 }
-
-function loadSettings() {
-    try {
-        const saved = localStorage.getItem('tictactoe_settings');
-        if (saved) {
-            Object.assign(settings, JSON.parse(saved));
-            if (settings.scanSpeedIndex >= scanSpeeds.length) settings.scanSpeedIndex = 0;
-        }
-        const savedStats = localStorage.getItem('tictactoe_stats');
-        if (savedStats) {
-            Object.assign(gameStats, JSON.parse(savedStats));
-        }
-    } catch(e) {
-        console.error("Failed to load settings", e);
-    }
+const gameStats = {single:{wins:0,losses:0,ties:0}, two:{p1Wins:0,p2Wins:0,ties:0}};
+const historyStats = read('tictactoe_stats');
+for (const [mode,stats] of Object.entries(gameStats)) for (const k in stats) {
+    const n = historyStats[mode]?.[k];
+    if (Number.isSafeInteger(n) && n >= 0) stats[k] = n;
 }
-
-function saveSettings() {
-    localStorage.setItem('tictactoe_settings', JSON.stringify(settings));
-    localStorage.setItem('tictactoe_stats', JSON.stringify(gameStats));
-}
-
-function createDOMStructure() {
-    const mainContent = document.getElementById('main-content');
-    
-    // Menu Container
-    const menuContainer = document.createElement('div');
-    menuContainer.id = 'menu-container';
-    menuContainer.className = 'menu-container';
-    mainContent.appendChild(menuContainer);
-    
-    // Game Container
-    const gameContainer = document.createElement('div');
-    gameContainer.id = 'game-container-inner';
-    gameContainer.className = 'game-container';
-    gameContainer.style.display = 'none';
-    gameContainer.innerHTML = `
-        <div class="game-board" id="game-board">
-            ${Array(9).fill(0).map((_, i) => `<div class="cell" id="cell-${i}"></div>`).join('')}
-        </div>
-    `;
-    mainContent.appendChild(gameContainer);
-    
-    // Initial Mouse Bindings for the Board cells (Click Only, Hover logic separate)
-    for (let i = 0; i < 9; i++) {
-        const cell = document.getElementById(`cell-${i}`);
-        cell.onclick = () => {
-            if (state.mode === 'game' && !state.computerThinking) {
-                // Manually setting scan index so logic follows focus
-                state.scanIndex = i;
-                // Wait small tick to ensure state is consistent then act
-                playerMove(i);
-            }
-        };
-        // Removed onmouseenter to prevent auto-highlight/scan override
-    }
-    
-    // Pause Overlay
-    const pauseOverlay = document.createElement('div');
-    pauseOverlay.id = 'pause-overlay';
-    pauseOverlay.className = 'pause-overlay';
-    pauseOverlay.style.display = 'none';
-    document.body.appendChild(pauseOverlay);
-    
-    // Pause Button (Bottom Left)
-    const pauseBtn = document.createElement('div');
-    pauseBtn.id = 'pause-button';
-    pauseBtn.innerHTML = '&#10074;&#10074;'; // Pause symbol
-    pauseBtn.onclick = () => {
-        if (state.mode === 'game') showPauseMenu();
-    };
-    pauseBtn.style.display = 'none'; // Only show in game
-    document.body.appendChild(pauseBtn);
-    
-    // Header
-    const header = document.getElementById('header');
-    if (!header.querySelector('#status-display')) {
-        const status = document.createElement('div');
-        status.id = 'status-display';
-        header.appendChild(status);
-    }
-}
-
+const palette = {Red:'#ef4d39',Blue:'#1677d4',Yellow:'#ffc828',Green:'#13955c',Orange:'#ff9024'};
+const paint = player => {
+    const name = player === 'X' ? settings.p1Color : settings.p2Color;
+    return settings.contrast ? (player === 'X' ? '#ffdf28' : '#6cefff') : palette[name] || name;
+};
 function applyTheme() {
-    document.body.style.background = themes[settings.themeIndex].bg;
-    updateHighlights(); 
+    const body = document.body;
+    body.dataset.theme = themes[settings.themeIndex];
+    body.classList.toggle('contrast', settings.contrast);
+    body.classList.toggle('still', settings.reduced);
+    body.classList.toggle('full', settings.highlightStyle === 'full');
+    body.classList.toggle('immersive', settings.experience === 'immersive');
+    for (const p of ['X','O']) body.style.setProperty('--'+p,paint(p));
+    const focus = focusColors[settings.highlightColorIndex];
+    body.style.setProperty('--focus',focus);
+    body.style.setProperty('--on-focus',['Red','Magenta','Violet'].includes(focus)?'#080414':'#080d18');
 }
-
-// --- Menu System ---
-
-function getColorSwatch(color) {
-    if (color.startsWith('Theme')) return '';
-    return `<span style="display:inline-block; width:24px; height:24px; background-color:${color}; border:2px solid #fff; margin-left:10px; vertical-align:middle; border-radius: 50%; box-shadow: 0 2px 4px rgba(0,0,0,0.3);"></span>`;
-}
-
-const menus = {
-    main: [
-        { text: "Single Player", action: () => startGame('single') },
-        { text: "Two Player", action: () => startGame('two') },
-        { text: "Settings", action: () => showSettingsMenu() },
-        { text: "Exit", action: () => {
-             speak("Exiting to Hub");
-             setTimeout(() => {
-                 if (window.parent && window.parent !== window) {
-                     window.parent.postMessage({ action: 'focusBackButton' }, '*');
-                 } else {
-                     window.location.href = '/bennyshub/index.html';
-                 }
-             }, 500);
-        } }
-    ],
-    settings: [
-        { text: () => `Change Theme: ${themes[settings.themeIndex].name}`, action: () => cycleTheme(1), onPrev: () => cycleTheme(-1) },
-        { text: () => `TTS: ${window.NarbeVoiceManager ? (window.NarbeVoiceManager.getSettings().ttsEnabled ? 'On' : 'Off') : (settings.tts ? 'On' : 'Off')}`, action: () => toggleTTS(), onPrev: () => toggleTTS() },
-        { text: () => `Location TTS: ${settings.locationTTS ? 'On' : 'Off'}`, action: () => toggleLocationTTS(), onPrev: () => toggleLocationTTS() },
-        { 
-            text: () => {
-                 if(window.NarbeScanManager) return `Auto Scan: ${window.NarbeScanManager.getSettings().autoScan ? 'On' : 'Off'}`;
-                 return "Auto Scan: Off";
-            }, 
-            action: () => toggleAutoScan(), 
-            onPrev: () => toggleAutoScan() 
-        },
-        { 
-            text: () => {
-                 if(window.NarbeScanManager) return `Scan Speed: ${window.NarbeScanManager.getScanInterval()/1000}s`;
-                 return "Scan Speed: 2s";
-            }, 
-            action: () => cycleScanSpeed(1), 
-            onPrev: () => cycleScanSpeed(-1) 
-        },
-        { text: () => `Highlight Style: ${settings.highlightStyle === 'outline' ? 'Outline' : 'Full Cell'}`, action: () => toggleHighlightStyle(), onPrev: () => toggleHighlightStyle() },
-        { text: () => `Highlight Color: ${highlightColors[settings.highlightColorIndex]}${getColorSwatch(highlightColors[settings.highlightColorIndex])}`, action: () => cycleHighlightColor(1), onPrev: () => cycleHighlightColor(-1) },
-        { text: () => `P1 Color (X): ${settings.p1Color}${getColorSwatch(settings.p1Color)}`, action: () => cycleP1Color(1), onPrev: () => cycleP1Color(-1) },
-        { text: () => `P2 Color (O): ${settings.p2Color}${getColorSwatch(settings.p2Color)}`, action: () => cycleP2Color(1), onPrev: () => cycleP2Color(-1) },
-        { text: "Back", action: () => showMainMenu() }
-    ],
-    pause: [
-        { text: "Continue Game", action: () => resumeGame() },
-        { text: "Settings", action: () => showPauseSettings() },
-        { text: "Return to Menu", action: () => showMainMenu() },
-        { text: "Help", action: () => callForHelp() },
-        { text: "Exit", action: () => {
-             speak("Exiting to Hub");
-             setTimeout(() => {
-                 if (window.parent && window.parent !== window) {
-                     window.parent.postMessage({ action: 'focusBackButton' }, '*');
-                 } else {
-                     window.location.href = '/bennyshub/index.html';
-                 }
-             }, 500);
-        } }
-    ],
-    pauseSettings: [
-        { text: () => `Change Theme: ${themes[settings.themeIndex].name}`, action: () => cycleTheme(1, true), onPrev: () => cycleTheme(-1, true) },
-        { text: () => `TTS: ${window.NarbeVoiceManager ? (window.NarbeVoiceManager.getSettings().ttsEnabled ? 'On' : 'Off') : (settings.tts ? 'On' : 'Off')}`, action: () => toggleTTS(true), onPrev: () => toggleTTS(true) },
-        { text: () => `Location TTS: ${settings.locationTTS ? 'On' : 'Off'}`, action: () => toggleLocationTTS(true), onPrev: () => toggleLocationTTS(true) },
-        { 
-            text: () => {
-                 if(window.NarbeScanManager) return `Auto Scan: ${window.NarbeScanManager.getSettings().autoScan ? 'On' : 'Off'}`;
-                 return "Auto Scan: Off";
-            }, 
-            action: () => toggleAutoScan(true), 
-            onPrev: () => toggleAutoScan(true) 
-        },
-        { 
-            text: () => {
-                 if(window.NarbeScanManager) return `Scan Speed: ${window.NarbeScanManager.getScanInterval()/1000}s`;
-                 return "Scan Speed: 2s";
-            }, 
-            action: () => cycleScanSpeed(1, true), 
-            onPrev: () => cycleScanSpeed(-1, true) 
-        },
-        { text: () => `Highlight Style: ${settings.highlightStyle === 'outline' ? 'Outline' : 'Full Cell'}`, action: () => toggleHighlightStyle(true), onPrev: () => toggleHighlightStyle(true) },
-        { text: () => `Highlight Color: ${highlightColors[settings.highlightColorIndex]}${getColorSwatch(highlightColors[settings.highlightColorIndex])}`, action: () => cycleHighlightColor(1, true), onPrev: () => cycleHighlightColor(-1, true) },
-        { text: () => `P1 Color (X): ${settings.p1Color}${getColorSwatch(settings.p1Color)}`, action: () => cycleP1Color(1, true), onPrev: () => cycleP1Color(-1, true) },
-        { text: () => `P2 Color (O): ${settings.p2Color}${getColorSwatch(settings.p2Color)}`, action: () => cycleP2Color(1, true), onPrev: () => cycleP2Color(-1, true) },
-        { text: "Back", action: () => showPauseMenu() }
-    ],
-    gameover: [
-        { text: "Yes", action: () => restartGame() },
-        { text: "No", action: () => showMainMenu() }
-    ]
+const icons = {
+    single:'M4 4h24v17H4z M16 21v6m-6 0h12 M11 11v2m10-2v2',
+    two:'M4 27v-5a7 7 0 0 1 14 0v5 M6 9a5 5 0 1 0 10 0a5 5 0 1 0-10 0 M20 5a5 5 0 0 1 0 10m2 2q6 1 6 8v2',
+    settings:'M4 7h7m6 0h11M4 16h16m6 0h2M4 25h3m6 0h15 M11 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M20 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M7 25a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
+    exit:'M16 5H5v22h11M12 16h16m-7-7 7 7-7 7',
+    guide:'M3 6Q9 3 16 8Q23 3 29 6V26Q23 23 16 27Q9 23 3 26ZM16 8v19',
+    again:'M5 11a12 12 0 1 1 0 11M4 3v9h9', back:'M14 6 4 16l10 10M4 16h24',
+    resume:'M8 4 27 16 8 28Z', menu:'M4 15 16 4l12 11M7 14v13h18V14', help:'M4 16a12 12 0 1 1 24 0 12 12 0 1 1-24 0M16 9v9m0 4v1'
 };
-
-function renderMenu(containerId, items, titleText) {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-    
-    container.innerHTML = '';
-    
-    if (titleText) {
-        const title = document.createElement('div');
-        title.className = state.mode === 'menu' ? 'menu-title' : 'pause-title';
-        title.innerHTML = titleText; // Changed to innerHTML for line breaks
-        container.appendChild(title);
-    }
-
-    let buttonContainer = container;
-    // Use grid for settings
-    const isSettings = (state.mode === 'pause' && state.pauseMenuState === 'settings') || (state.mode === 'menu' && state.menuState === 'settings');
-
-    if (isSettings) {
-        buttonContainer = document.createElement('div');
-        buttonContainer.className = 'menu-grid';
-        container.appendChild(buttonContainer);
-    }
-    
-    items.forEach((item, index) => {
-        const btn = document.createElement('button');
-        btn.className = 'menu-button';
-        btn.id = `btn-${containerId}-${index}`; // Unique ID per container
-        btn.innerHTML = typeof item.text === 'function' ? item.text() : item.text;
-        
-        // Remove hover logic as requested
-        btn.onclick = () => {
-             // Sync state index just in case
-             if (state.mode === 'menu') state.menuIndex = index;
-             else if (state.mode === 'pause') state.pauseIndex = index;
-             else if (state.mode === 'gameover') state.gameoverIndex = index;
-             
-             if (item && item.action) item.action();
-        };
-
-        if (isSettings && index === items.length - 1) {
-            btn.classList.add('span-two-cols');
+function icon(name) {
+    return '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="'+icons[name]+'"/></svg>';
+}
+function mark(p) {
+    return '<span class="piece '+p+'" aria-hidden="true"></span>';
+}
+function action(id,title,fn) { return {id,title,action:fn}; }
+function showOptions(host, name, items, restoreId) {
+    const list = document.createElement('div');
+    list.className = 'options';
+    for (const entry of items) {
+        const button = document.createElement('button');
+        entry.element = button;
+        button.id = 'option-'+entry.id;
+        button.className = 'menu-button';
+        entry.label = entry.title;
+        if (entry.value) {
+            button.innerHTML = '<span></span><strong></strong>';
+            button.children[0].textContent = entry.title;
+            button.children[1].textContent = entry.value();
+            entry.label += ', '+entry.value();
+        } else {
+            button.innerHTML = icon(entry.id)+'<span></span>';
+            button.lastElementChild.textContent = entry.title;
         }
-        
-        buttonContainer.appendChild(btn);
-    });
-    
-    updateHighlights();
-}
-
-function showMainMenu() {
-    state.mode = 'menu';
-    state.menuState = 'main';
-    state.menuIndex = -1; // No highlight until Space is pressed
-    
-    document.getElementById('menu-container').style.display = 'flex';
-    document.getElementById('game-container-inner').style.display = 'none';
-    document.getElementById('pause-overlay').style.display = 'none';
-
-    const pBtn = document.getElementById('pause-button');
-    if (pBtn) pBtn.style.display = 'none';
-
-    document.getElementById('status-display').innerText = ""; // Clear status
-    
-    renderMenu('menu-container', menus.main, "BENNY'S<br>TIC TAC TOE");
-    speak("Benny's Tic Tac Toe");
-    startAutoScan();
-}
-
-function showSettingsMenu() {
-    state.menuState = 'settings';
-    state.menuIndex = -1; // No highlight until Space is pressed
-    renderMenu('menu-container', menus.settings, "SETTINGS");
-    speak("Settings");
-    startAutoScan();
-}
-
-function showPauseMenu() {
-    state.mode = 'pause';
-    state.pauseMenuState = 'main'; // default pause menu
-    state.pauseIndex = -1; // No highlight until Space is pressed
-    
-    const overlay = document.getElementById('pause-overlay');
-    overlay.style.display = 'flex';
-    overlay.innerHTML = ''; // Clear previous
-    
-    renderMenu('pause-overlay', menus.pause, "PAUSED");
-    updateHighlights();
-    speak("Paused");
-    startAutoScan();
-}
-
-function showPauseSettings() {
-    state.pauseMenuState = 'settings';
-    state.pauseIndex = -1; // No highlight until Space is pressed
-    renderMenu('pause-overlay', menus.pauseSettings, "SETTINGS");
-    speak("Settings");
-    startAutoScan();
-}
-
-function showGameOver(result) {
-    state.mode = 'gameover';
-    state.gameoverIndex = -1; // No highlight until Space is pressed
-    state.computerThinking = false; // Reset this so scanning works
-    
-    // Update Stats
-    if (state.gameMode === 'single') {
-        if (result === 'X') gameStats.single.wins++;
-        else if (result === 'O') gameStats.single.losses++;
-        else gameStats.single.ties++;
-    } else {
-        if (result === 'X') gameStats.two.p1Wins++;
-        else if (result === 'O') gameStats.two.p2Wins++;
-        else gameStats.two.ties++;
+        list.append(button);
     }
-    saveSettings();
-
-    const overlay = document.getElementById('pause-overlay');
-    overlay.style.display = 'flex';
-    overlay.innerHTML = '';
-    
-    let message = result === 'Tie' ? "It's a tie!" : `Player ${result} wins!`;
-    
-    renderMenu('pause-overlay', menus.gameover, message);
-
-    const title = overlay.querySelector('.pause-title');
-    
-    // Stats Display
-    const statsDiv = document.createElement('div');
-    statsDiv.className = 'status-message';
-    statsDiv.style.fontSize = '24px';
-    if (state.gameMode === 'single') {
-        statsDiv.innerText = `Wins: ${gameStats.single.wins} | Losses: ${gameStats.single.losses} | Ties: ${gameStats.single.ties}`;
-    } else {
-         statsDiv.innerText = `P1 Wins: ${gameStats.two.p1Wins} | P2 Wins: ${gameStats.two.p2Wins} | Ties: ${gameStats.two.ties}`;
+    host.append(list);
+    choice.open(name,items,restoreId);
+}
+function exitGame() {
+    clearTimeout(cpuTimer);
+    if (window.parent !== window) window.parent.postMessage({action:'focusBackButton'},'*');
+    else location.href = '/bennyshub/index.html';
+}
+function screen(mode) {
+    clearTimeout(cpuTimer);
+    state.mode = mode;
+    document.body.dataset.screen = mode;
+    const overlay = ['pause','pause-settings','gameover'].includes(mode);
+    $('game-container-inner').hidden = !(overlay || mode === 'game');
+    $('game-container-inner').inert = overlay;
+    $('menu-container').hidden = mode === 'game' || overlay;
+    $('pause-overlay').hidden = !overlay;
+    const host = overlay ? $('pause-overlay') : $('menu-container');
+    for (const id of ['menu-container','pause-overlay']) $(id).replaceChildren();
+    host.className = mode;
+    return host;
+}
+function showMainMenu(restore) {
+    const host = screen('menu');
+    host.innerHTML = '<div class="souvenir" aria-hidden="true">'+
+        ['X','O','','','X','O','O','','X'].map(p=>'<i>'+ (p?mark(p):'')+'</i>').join('')+
+        '</div><div class="home"><h1><small>Benny’s</small>Tic Tac Toe</h1></div>';
+    showOptions(host.lastElementChild,'main',[
+        action('single','Single Player',()=>startGame('single')),
+        action('two','Two Players',()=>startGame('two')),
+        action('settings','Settings',()=>showSettings(false)),
+        action('guide','How to Play',showGuide),
+        action('exit','Exit Game',exitGame)
+    ],restore);
+    choice.announce("Benny’s Tic Tac Toe");
+}
+function showGuide() {
+    const host = screen('guide');
+    const instructions = [
+        'Take turns placing X and O. Get three in a row across, down or diagonally.',
+        'Press Space to move between empty squares. With Auto Scan, wait for the highlight.',
+        'Press Enter to choose. Pause comes after the last empty square.'
+    ];
+    host.innerHTML = '<h2>How to Play</h2>'+instructions.map(t=>'<p>'+t+'</p>').join('');
+    showOptions(host,'guide',[action('back','Back',()=>showMainMenu('guide'))]);
+    choice.announce(instructions.join(' '));
+}
+function showPauseMenu(restore) {
+    const host = screen('pause');
+    host.innerHTML = '<h2>Paused</h2>';
+    showOptions(host,'pause',[
+        action('resume','Continue Game',resumeGame),
+        action('settings','Settings',()=>showSettings(true)),
+        action('menu','Main Menu',()=>showMainMenu()),
+        action('help','I Need Help',()=>NarbeCommunicationSpeech.help(()=>voice.speak('I need help',{force:true}))),
+        action('exit','Exit Game',exitGame)
+    ],restore);
+    choice.announce('Paused');
+}
+function showSettings(paused, refresh=false) {
+    const mode = paused ? 'pause-settings' : 'settings';
+    const host = screen(mode);
+    host.innerHTML = '<h2>Settings</h2>';
+    const toggle = key => () => { settings[key] = !settings[key]; };
+    const cycle = (key,values,other) => dir => {
+        let n = values.indexOf(settings[key]);
+        do { n = (n+dir+values.length)%values.length; } while (other && values[n] === settings[other]);
+        settings[key] = values[n];
+    };
+    function setting(id,title,value,change) {
+        function update(dir) {
+            change(dir);
+            save('tictactoe_settings',settings);
+            applyTheme();
+            showSettings(paused,true);
+            choice.announce(title+', '+value());
+        }
+        return {id,title,value,action:()=>update(1),previous:()=>update(-1)};
     }
-    title.insertAdjacentElement('afterend', statsDiv);
-
-    const sub = document.createElement('div');
-    sub.className = 'status-message';
-    sub.innerText = "Play again?";
-    statsDiv.insertAdjacentElement('afterend', sub);
-    
-    updateHighlights();
-    speak(message + ". Play again?");
-    startAutoScan();
+    const yes = value => value ? 'On' : 'Off';
+    const rows = [
+        setting('speech','Text to Speech',()=>yes(voice.getSettings().ttsEnabled),()=>voice.toggleTTS()),
+        setting('voice','Voice',()=>voice.getVoiceDisplayName(voice.getCurrentVoice()),()=>voice.cycleVoice()),
+        setting('experience','Experience',()=>settings.experience === 'classic'?'Classic 2D':'Immersive 3D',cycle('experience',['classic','immersive'])),
+        setting('reduced','Reduce Motion',()=>yes(settings.reduced),toggle('reduced')),
+        setting('contrast','High Contrast',()=>settings.contrast?'On · Flat board':'Off',toggle('contrast')),
+        setting('numbers','Cell Numbers',()=>yes(settings.numbers),toggle('numbers')),
+        setting('location','Speak Locations',()=>yes(settings.locationTTS),toggle('locationTTS')),
+        setting('theme','Theme',()=>themes[settings.themeIndex],cycle('themeIndex',themes.map((_,i)=>i))),
+        setting('style','Highlight Style',()=>settings.highlightStyle==='full'?'Full Cell':'Outline',cycle('highlightStyle',['outline','full'])),
+        setting('color','Highlight Color',()=>focusColors[settings.highlightColorIndex],cycle('highlightColorIndex',focusColors.map((_,i)=>i))),
+        setting('x','X Color',()=>settings.p1Color,cycle('p1Color',basicColors,'p2Color')),
+        setting('o','O Color',()=>settings.p2Color,cycle('p2Color',basicColors,'p1Color')),
+        setting('auto','Auto Scan',()=>scan.getSettings().autoScan?'On · One switch':'Off · Two switches',()=>scan.toggleAutoScan()),
+        setting('speed','Scan Speed',()=>scan.getScanInterval()/1000+' s',()=>scan.cycleScanSpeed()),
+        setting('effects','Sound Effects',()=>yes(settings.sound),toggle('sound')),
+        setting('quality','Graphics',()=>graphics.label().replace('Graphics quality: ','').replace('Use Hub setting','Hub'),()=>graphics.cycle()),
+        action('back','Back',()=>paused ? showPauseMenu('settings') : showMainMenu('settings'))
+    ];
+    showOptions(host,mode,rows);
+    if (!refresh) choice.announce('Settings');
 }
-
-// --- Settings Logic ---
-
-function cycleTheme(dir, isPause = false) {
-    settings.themeIndex = (settings.themeIndex + dir + themes.length) % themes.length;
-    applyTheme();
-    saveSettings();
-    isPause ? refreshPauseMenu() : refreshMenu();
-}
-
-function toggleTTS(isPause = false) {
-    if (window.NarbeVoiceManager) {
-        window.NarbeVoiceManager.toggleTTS();
-        settings.tts = window.NarbeVoiceManager.getSettings().ttsEnabled;
-    } else {
-        settings.tts = !settings.tts;
-    }
-    saveSettings();
-    isPause ? refreshPauseMenu() : refreshMenu();
-}
-
-function toggleLocationTTS(isPause = false) {
-    settings.locationTTS = !settings.locationTTS;
-    saveSettings();
-    isPause ? refreshPauseMenu() : refreshMenu();
-}
-
-function cycleScanSpeed(dir, isPause = false) {
-    if (window.NarbeScanManager) {
-        window.NarbeScanManager.cycleScanSpeed();
-        // UI refresh happens via observer callback or we force it here
-        isPause ? refreshPauseMenu() : refreshMenu();
-        startAutoScan(); // Restart with new speed
-    }
-}
-
-function toggleHighlightStyle(isPause = false) {
-    settings.highlightStyle = settings.highlightStyle === 'outline' ? 'full' : 'outline';
-    saveSettings();
-    updateHighlights();
-    isPause ? refreshPauseMenu() : refreshMenu();
-}
-
-function cycleHighlightColor(dir, isPause = false) {
-    settings.highlightColorIndex = (settings.highlightColorIndex + dir + highlightColors.length) % highlightColors.length;
-    saveSettings();
-    updateHighlights();
-    isPause ? refreshPauseMenu() : refreshMenu();
-}
-
-function cycleP1Color(dir, isPause = false) {
-    let newIdx = basicColors.indexOf(settings.p1Color);
-    do {
-        newIdx = (newIdx + dir + basicColors.length) % basicColors.length;
-    } while (basicColors[newIdx] === settings.p2Color);
-    settings.p1Color = basicColors[newIdx];
-    saveSettings();
-    isPause ? refreshPauseMenu() : refreshMenu();
-    if(state.mode === 'game' || state.mode === 'pause') updateBoardUI();
-}
-
-function cycleP2Color(dir, isPause = false) {
-    let newIdx = basicColors.indexOf(settings.p2Color);
-    do {
-        newIdx = (newIdx + dir + basicColors.length) % basicColors.length;
-    } while (basicColors[newIdx] === settings.p1Color);
-    settings.p2Color = basicColors[newIdx];
-    saveSettings();
-    isPause ? refreshPauseMenu() : refreshMenu();
-    if(state.mode === 'game' || state.mode === 'pause') updateBoardUI();
-}
-
-function refreshMenu() {
-    const items = menus[state.menuState];
-    if (!items[state.menuIndex]) return; // Nothing highlighted
-    const btn = document.getElementById(`btn-menu-container-${state.menuIndex}`);
-    if (btn) btn.innerHTML = typeof items[state.menuIndex].text === 'function' ? items[state.menuIndex].text() : items[state.menuIndex].text;
-    announceCurrentMenuItem();
-}
-
-function refreshPauseMenu() {
-    const items = state.pauseMenuState === 'settings' ? menus.pauseSettings : menus.pause;
-    if (!items[state.pauseIndex]) return; // Nothing highlighted
-    const btn = document.getElementById(`btn-pause-overlay-${state.pauseIndex}`);
-    if (btn) btn.innerHTML = typeof items[state.pauseIndex].text === 'function' ? items[state.pauseIndex].text() : items[state.pauseIndex].text;
-    announceCurrentPauseItem();
-}
-
-function announceCurrentMenuItem() {
-    const items = menus[state.menuState];
-    const item = items[state.menuIndex];
-    if (item) {
-        const datext = typeof item.text === 'function' ? item.text() : item.text;
-        const cleanText = datext.replace(/<[^>]*>/g, ""); 
-        speak(cleanText);
-    }
-}
-
-function announceCurrentPauseItem() {
-    const items = state.pauseMenuState === 'settings' ? menus.pauseSettings : menus.pause;
-    const item = items[state.pauseIndex];
-    if (item) {
-        const datext = typeof item.text === 'function' ? item.text() : item.text;
-        const cleanText = datext.replace(/<[^>]*>/g, "");
-        speak(cleanText);
-    }
-}
-
-// --- Auto Scan Logic ---
-
-function startAutoScan() {
-    // Clear existing
-    if (state.timers.autoScan) {
-        clearInterval(state.timers.autoScan);
-        state.timers.autoScan = null;
-    }
-
-    // Only start if enabled in settings
-    if (window.NarbeScanManager && !window.NarbeScanManager.getSettings().autoScan) return;
-
-    const speedVal = (typeof NarbeScanManager !== 'undefined') ? NarbeScanManager.getScanInterval() : 2000;
-    
-    // Safety check just in case
-    if (speedVal > 0) {
-        state.timers.autoScan = setInterval(() => {
-            // Check flags inside the interval to be responsive
-            if (state.computerThinking || state.input.spaceHeld || state.input.enterHeld) return; 
-            scanForward();
-        }, speedVal);
-    }
-}
-
-function stopAutoScan() {
-    if (state.timers.autoScan) {
-        clearInterval(state.timers.autoScan);
-        state.timers.autoScan = null;
-    }
-}
-
-function resetAutoScan() {
-    stopAutoScan();
-    startAutoScan();
-}
-
-// --- Game Logic ---
-
-function startGame(mode) {
-    state.mode = 'game';
-    state.gameMode = mode;
-    state.board.fill("");
-    state.scanIndex = 0;
-    state.computerThinking = false;
-    
-    const pBtn = document.getElementById('pause-button');
-    if (pBtn) pBtn.style.display = 'flex';
-    
-    // Determine Turn
-    if (mode === 'single') {
-        state.turn = Math.random() < 0.5 ? 'X' : 'O';
-    } else {
-        state.turn = 'X';
-    }
-
-    document.getElementById('menu-container').style.display = 'none';
-    document.getElementById('game-container-inner').style.display = 'flex';
-    document.getElementById('pause-overlay').style.display = 'none';
-
-    updateBoardUI();
-    updateHighlights();
-    startAutoScan();
-    
-    let turnMsg = state.turn === 'X' ? "X starts" : "O starts";
-    document.getElementById('status-display').innerText = `${turnMsg}`;
-    
-    if (state.gameMode === 'single' && state.turn === 'O') {
-        speak(turnMsg + ". Computer's turn.");
-        setTimeout(computerMove, 1000);
-    } else {
-        speak(turnMsg + ". Your turn.");
-    }
-}
-
-function restartGame() {
-    startGame(state.gameMode);
-}
-
-function resumeGame() {
-    state.mode = 'game';
-    document.getElementById('pause-overlay').style.display = 'none';
-    updateHighlights();
-    speak("Resumed");
-    startAutoScan();
-}
-
-// Improved Computer Logic
 function getBestMove(board, computerPlayer) {
     const opponent = computerPlayer === 'X' ? 'O' : 'X';
-    
+
     // 1. Check for immediate win
     for (let i = 0; i < 9; i++) {
         if (board[i] === "") {
@@ -649,7 +210,7 @@ function getBestMove(board, computerPlayer) {
             board[i] = ""; // Reset
         }
     }
-    
+
     // 2. Block immediate threat
     for (let i = 0; i < 9; i++) {
         if (board[i] === "") {
@@ -661,397 +222,141 @@ function getBestMove(board, computerPlayer) {
             board[i] = ""; // Reset
         }
     }
-    
+
     // 3. Take center if available
     if (board[4] === "") return 4;
-    
+
     // 4. Take corners if available
     const corners = [0, 2, 6, 8];
     const availableCorners = corners.filter(i => board[i] === "");
     if (availableCorners.length > 0) {
         return availableCorners[Math.floor(Math.random() * availableCorners.length)];
     }
-    
+
     // 5. Random Available
     const emptyIndices = board.map((v, i) => v === "" ? i : null).filter(v => v !== null);
     if (emptyIndices.length > 0) {
         return emptyIndices[Math.floor(Math.random() * emptyIndices.length)];
     }
-    
+
     return null;
 }
 
-function checkWinResult(b) {
-    const wins = [
-        [0,1,2], [3,4,5], [6,7,8], // Rows
-        [0,3,6], [1,4,7], [2,5,8], // Cols
-        [0,4,8], [2,4,6]           // Diagonals
-    ];
-    for (let combo of wins) {
-        const [x,y,z] = combo;
-        if (b[x] && b[x] === b[y] && b[x] === b[z]) return b[x];
+
+function sound(player,won) {
+    if (!settings.sound) return;
+    try {
+        effects ||= new AudioContext();
+        if (effects.state==='suspended') effects.resume().catch(()=>{});
+        const pitches = won ? [392,494,587] : [player==='X'?330:247];
+        pitches.forEach((hz,i)=>{
+            const t = effects.currentTime + i*.105;
+            const tone = effects.createOscillator(), gain = effects.createGain();
+            tone.type='sine';
+            tone.frequency.setValueAtTime(hz*1.4,t);
+            tone.frequency.exponentialRampToValueAtTime(hz,t+.034);
+            gain.gain.setValueAtTime(.001,t);
+            gain.gain.exponentialRampToValueAtTime(.06,t+.008);
+            gain.gain.exponentialRampToValueAtTime(.0001,t+.22);
+            tone.connect(gain).connect(effects.destination);
+            tone.start(t); tone.stop(t+.23);
+        });
+    } catch { /* Visual feedback remains available. */ }
+}
+const vsCpu = () => state.gameMode==='single';
+const thinking = () => vsCpu() && state.turn==='O';
+function startGame(mode) {
+    state.gameMode = mode;
+    state.board.fill('');
+    state.revision++;
+    state.turn = vsCpu() && Math.random()>=.5 ? 'O' : 'X';
+    playTurn(state.turn+' starts. ',true);
+}
+function resumeGame() { playTurn('Resumed. '); }
+function renderBoard(placed=-1) {
+    const won = winningLine(state.board);
+    const single = vsCpu(), stats = gameStats[state.gameMode];
+    for (const p of ['X','O']) {
+        const el = $('side-'+p), first = p==='X';
+        const name = single ? (first ? 'You' : 'Computer') : (first ? 'Player 1':'Player 2');
+        const count = single ? (first ? stats.wins : stats.losses) : (first ? stats.p1Wins : stats.p2Wins);
+        el.classList.toggle('active',state.turn===p);
+        el.innerHTML = mark(p)+'<b>'+name+'</b><span>'+count+(count===1?' win':' wins')+'</span>';
     }
-    return null;
+    state.board.forEach((p,i)=>{
+        const el = $('cell-'+i);
+        el.className = 'cell'+(won?.includes(i)?' won':'')+(placed===i?' placed':'');
+        el.innerHTML = p ? mark(p) : settings.numbers ? '<span class="number">'+(i+1)+'</span>' : '';
+        el.setAttribute('aria-label','Cell '+(i+1)+', '+(p||'empty'));
+        el.disabled = !!p || thinking() || !!won;
+    });
+    woodTable.draw(state.board,placed,settings,graphics,paint);
 }
-
-function computerMove() {
-    if (state.mode !== 'game') return;
-
-    state.computerThinking = true;
-    
-    // Wait a bit to simulate thinking delay
-    setTimeout(() => {
-        // Double check mode in case user exited during timeout
-        if (state.mode !== 'game') return;
-
-        const move = getBestMove(state.board, 'O');
-        
-        if (move !== null) {
-             if (settings.locationTTS) {
-                 speak(`Computer placed O on Cell ${move + 1}`);
-             } else {
-                 // Minimal announcement
-             }
-             
-             makeMove(move, 'O');
-             
-             const result = checkWin();
-             if (result) {
-                 showGameOver(result);
-                 return;
-             }
-             
-             state.turn = 'X';
-             state.computerThinking = false;
-             window.classicChoice?.sync();
-             document.getElementById('status-display').innerText = `Turn: ${state.turn}`;
-             
-             setTimeout(() => speak("Your turn"), settings.locationTTS ? 1500 : 500);
-        }
-    }, 1000);
+function playTurn(prefix='',first=false,placed=-1) {
+    screen('game');
+    const text = thinking() ? 'Computer’s turn' : vsCpu() ? 'Your turn' : state.turn+'’s turn';
+    $('status-display').textContent = text;
+    renderBoard(placed);
+    const cells = state.board.flatMap((value,i) => value || thinking() ? [] : [{
+        id:'cell:'+i, label:settings.locationTTS?'Cell '+(i+1)+' empty':'Empty',
+        element:$('cell-'+i), action:()=>playerMove(i)
+    }]);
+    cells.push({id:'pause',label:'Pause',element:$('pause-button'),action:()=>showPauseMenu()});
+    choice.open('turn:'+state.revision,cells);
+    choice.announce(prefix+text);
+    if (thinking()) cpuTimer = setTimeout(() => {
+        if (state.mode==='game' && thinking()) makeMove(getBestMove(state.board,'O'));
+    },first ? 2000 : 1000);
 }
-
-function playerMove(index) {
-    if (state.board[index] !== "") {
-        speak("Occupied");
+function playerMove(i) {
+    if (state.mode==='game' && !thinking() && state.board[i]==='') makeMove(i);
+}
+function makeMove(i) {
+    const p = state.turn;
+    state.board[i] = p;
+    state.revision++;
+    const win = checkWinResult(state.board);
+    sound(p,win);
+    const prefix = settings.locationTTS ? p+' in cell '+(i+1)+'. ' : '';
+    if (win || state.board.every(Boolean)) {
+        const stats = gameStats[state.gameMode];
+        if (!win) stats.ties++;
+        else if (vsCpu()) stats[win==='X'?'wins':'losses']++;
+        else stats[win==='X'?'p1Wins':'p2Wins']++;
+        save('tictactoe_stats', gameStats);
+        renderBoard(i);
+        const host = screen('gameover');
+        const result = win ? (vsCpu() ? win==='X'?'You win!':'Computer wins!' : win+' wins!') : 'It’s a tie!';
+        $('status-display').textContent = result;
+        host.innerHTML = '<h2>'+result+'</h2><p>'+stats.ties+(stats.ties===1?' tie':' ties')+' · Play again?</p>';
+        showOptions(host,'result',[
+            action('again','Play Again',()=>startGame(state.gameMode)),
+            action('menu','Main Menu',()=>showMainMenu())
+        ]);
+        choice.announce(prefix+result+' Play again?');
         return;
     }
-    
-    if (state.gameMode === 'single' && state.turn !== 'X') return;
-
-    // Reset autoscan timer on interaction
-    resetAutoScan();
-
-    if (settings.locationTTS) {
-         speak(`Placed ${state.turn} on Cell ${index + 1}`);
-    } else {
-         speak(`${state.turn}`);
+    state.turn = p==='X' ? 'O':'X';
+    playTurn(prefix,false,i);
+}
+function redrawSettings() {
+    if (state.mode==='settings'||state.mode==='pause-settings') showSettings(state.mode==='pause-settings',true);
+}
+async function init() {
+    await scan.ready;
+    applyTheme();
+    choice = window.classicChoice = createTicScan();
+    for(let i=0; i<9; i++) {
+        const b = document.createElement('button');
+        b.id = 'cell-'+i;
+        $('game-board').append(b);
     }
-
-    makeMove(index, state.turn);
-    
-    const result = checkWin();
-    if (result) {
-        showGameOver(result);
-        return;
-    }
-    
-    state.turn = state.turn === 'X' ? 'O' : 'X';
-    document.getElementById('status-display').innerText = `Turn: ${state.turn}`;
-    
-    if (state.gameMode === 'single' && state.turn === 'O') {
-        state.computerThinking = true;
-        computerMove(); // Handled with internal timeout
-    } else {
-        setTimeout(() => speak("Next turn"), 1000);
-    }
-}
-
-function makeMove(index, player) {
-    state.board[index] = player;
-    updateBoardUI();
-}
-
-function checkWin() {
-    if (checkWinResult(state.board)) return checkWinResult(state.board);
-    if (state.board.every(cell => cell !== "")) return 'Tie';
-    return null;
-}
-
-// --- UI Updates ---
-
-function getHighlightColor() {
-    const name = highlightColors[settings.highlightColorIndex];
-    if (name === 'Theme Default') return '#ffcc00'; // Default fallback
-    // We can rely on CSS color names for the rest
-    return name;
-}
-
-function updateHighlights() {
-    // Clear all highlights
-    document.querySelectorAll('.highlight, .highlight-full').forEach(el => {
-        el.classList.remove('highlight');
-        el.classList.remove('highlight-full');
-        el.style.borderColor = '';
-        el.style.backgroundColor = '';
-        if (el.classList.contains('cell') && !el.classList.contains('highlight')) {
-             // Reset cell background if it was highlighted
-             let baseBg = 'rgba(255, 255, 255, 0.9)'; // Default
-             if (el.classList.contains('winning')) baseBg = '#2ecc71';
-             el.style.background = baseBg;
-        }
+    scan.subscribe(redrawSettings);
+    voice.onSettingsChange(redrawSettings);
+    graphics.subscribe(()=>{
+        redrawSettings();
+        if (state.mode==='game') renderBoard();
     });
-
-    let target = null;
-
-    if (state.mode === 'menu') {
-        target = document.getElementById(`btn-menu-container-${state.menuIndex}`);
-    } else if (state.mode === 'game') {
-        target = document.getElementById(`cell-${state.scanIndex}`);
-    } else if (state.mode === 'pause') {
-        target = document.getElementById(`btn-pause-overlay-${state.pauseIndex}`);
-    } else if (state.mode === 'gameover') {
-        target = document.getElementById(`btn-pause-overlay-${state.gameoverIndex}`);
-    }
-
-    if (target) {
-        const color = getHighlightColor();
-        
-        if (settings.highlightStyle === 'full') {
-            target.classList.add('highlight-full'); // Helper class for transforms/z-index
-            target.style.backgroundColor = color;
-            target.style.borderColor = 'white'; // Contrast border
-        } else {
-            target.classList.add('highlight');
-            target.style.borderColor = color;
-            target.style.backgroundColor = ''; // Keep default
-        }
-    }
+    showMainMenu();
 }
-
-function updateBoardUI() {
-    state.board.forEach((val, i) => {
-        const cell = document.getElementById(`cell-${i}`);
-        cell.innerText = val;
-        cell.className = 'cell'; // reset classes
-        cell.style.color = ''; 
-        cell.style.background = 'rgba(255, 255, 255, 0.9)'; 
-        
-        if (val === 'X') {
-            cell.classList.add('x-mark');
-            cell.style.color = settings.p1Color;
-        }
-        if (val === 'O') {
-            cell.classList.add('o-mark');
-            cell.style.color = settings.p2Color;
-        }
-    });
-    // Apply highlight on top
-    updateHighlights();
-}
-
-function announceCell(index) {
-    if (!settings.locationTTS) {
-         const val = state.board[index];
-         speak(val === "" ? "Empty" : val);
-         return;
-    }
-    
-    const val = state.board[index];
-    if (val === "") speak(`Cell ${index + 1} Empty`);
-    else speak(`Cell ${index + 1} ${val}`);
-}
-
-// --- Input Handling ---
-
-function setupInput() {
-    document.addEventListener('keydown', e => {
-        if (window.classicChoiceInputDown?.(e)) return;
-        if (e.code === 'NumpadEnter') e = {code:'Enter',preventDefault:()=>{}};
-        if (e.code === 'Space') {
-            if (!state.input.spaceHeld) {
-                state.input.spaceHeld = true;
-                state.input.spaceTime = Date.now();
-                resetAutoScan(); // Pause/Reset scan on user interaction
-                e.preventDefault();
-                state.timers.space = setTimeout(startBackwardsScan, config.longPress);
-            }
-        } else if (e.code === 'Enter') {
-            if (!state.input.enterHeld) {
-                state.input.enterHeld = true;
-                state.input.enterTime = Date.now();
-                resetAutoScan();
-                
-                // Pause is a scan stop in play, so a long Enter there just selects on release
-                if (state.mode === 'menu' || state.mode === 'pause') {
-                     state.timers.enter = setTimeout(startBackwardsToggle, config.longPress);
-                }
-            }
-        }
-    });
-
-    document.addEventListener('keyup', e => {
-        if (window.classicChoiceInputUp?.(e)) return;
-        if (e.code === 'NumpadEnter') e = {code:'Enter',preventDefault:()=>{}};
-        if (e.code === 'Space') {
-            if (state.input.spaceHeld) {
-                clearTimeout(state.timers.space);
-                clearInterval(state.timers.spaceRepeat);
-                
-                const duration = Date.now() - state.input.spaceTime;
-                state.input.spaceHeld = false;
-                
-                if (duration < config.longPress) {
-                    scanForward();
-                }
-                // Restart auto scan after interaction gap
-                resetAutoScan();
-            }
-        } else if (e.code === 'Enter') {
-            if (state.input.enterHeld) {
-                clearTimeout(state.timers.enter);
-                clearInterval(state.timers.enterRepeat);
-                state.input.enterHeld = false;
-                
-                if (state.input.pauseTriggered) {
-                    state.input.pauseTriggered = false;
-                } else {
-                    const duration = Date.now() - state.input.enterTime;
-                    if (duration < config.longPress || state.mode === 'game') {
-                        selectItem();
-                    }
-                }
-                resetAutoScan();
-            }
-        }
-    });
-}
-
-function scanForward() {
-    if (state.mode === 'menu') {
-        const items = menus[state.menuState];
-        state.menuIndex = (state.menuIndex + 1) % items.length;
-        announceCurrentMenuItem();
-    } else if (state.mode === 'game') {
-        let start = state.scanIndex;
-        let next = start;
-        let attempts = 0;
-        do {
-            next = (next + 1) % 9;
-            attempts++;
-        } while (state.board[next] !== "" && attempts < 9);
-        
-        state.scanIndex = next;
-        announceCell(state.scanIndex);
-    } else if (state.mode === 'pause') {
-        const items = state.pauseMenuState === 'settings' ? menus.pauseSettings : menus.pause;
-        state.pauseIndex = (state.pauseIndex + 1) % items.length;
-        announceCurrentPauseItem();
-    } else if (state.mode === 'gameover') {
-        state.gameoverIndex = (state.gameoverIndex + 1) % menus.gameover.length;
-        speak(menus.gameover[state.gameoverIndex].text);
-    }
-    updateHighlights();
-}
-
-function scanBackward() {
-    if (state.mode === 'menu') {
-        const items = menus[state.menuState];
-        state.menuIndex = state.menuIndex < 0 ? items.length - 1 : (state.menuIndex - 1 + items.length) % items.length;
-        announceCurrentMenuItem();
-    } else if (state.mode === 'game') {
-        let start = state.scanIndex;
-        let next = start;
-        let attempts = 0;
-        do {
-            next = (next - 1 + 9) % 9;
-            attempts++;
-        } while (state.board[next] !== "" && attempts < 9);
-        
-        state.scanIndex = next;
-        announceCell(state.scanIndex);
-    } else if (state.mode === 'pause') {
-        const items = state.pauseMenuState === 'settings' ? menus.pauseSettings : menus.pause;
-        state.pauseIndex = state.pauseIndex < 0 ? items.length - 1 : (state.pauseIndex - 1 + items.length) % items.length;
-        announceCurrentPauseItem();
-    } else if (state.mode === 'gameover') {
-        state.gameoverIndex = state.gameoverIndex < 0 ? menus.gameover.length - 1 : (state.gameoverIndex - 1 + menus.gameover.length) % menus.gameover.length;
-        speak(menus.gameover[state.gameoverIndex].text);
-    }
-    updateHighlights();
-}
-
-function startBackwardsScan() {
-    scanBackward();
-    state.timers.spaceRepeat = setInterval(scanBackward, config.repeatInterval);
-}
-
-function selectItem() {
-    if (state.mode === 'menu') {
-        const item = menus[state.menuState][state.menuIndex];
-        if (item && item.action) item.action();
-    } else if (state.mode === 'game') {
-        playerMove(state.scanIndex);
-    } else if (state.mode === 'pause') {
-        const items = state.pauseMenuState === 'settings' ? menus.pauseSettings : menus.pause;
-        const item = items[state.pauseIndex];
-        if (item && item.action) item.action();
-    } else if (state.mode === 'gameover') {
-        const item = menus.gameover[state.gameoverIndex];
-        if (item && item.action) item.action();
-    }
-}
-
-// Backwards Toggle (Long Press Enter on Menu Items)
-function startBackwardsToggle() {
-    performBackwardsToggle();
-    state.timers.enterRepeat = setInterval(performBackwardsToggle, config.repeatInterval);
-}
-
-function performBackwardsToggle() {
-    if (state.mode === 'menu') {
-        const item = menus[state.menuState][state.menuIndex];
-        if (item && item.onPrev) item.onPrev();
-    } else if (state.mode === 'pause') {
-        const items = state.pauseMenuState === 'settings' ? menus.pauseSettings : menus.pause;
-        const item = items[state.pauseIndex];
-        if (item && item.onPrev) item.onPrev();
-    }
-}
-
-// --- TTS ---
-
-// Help, as in every hub game: "I need help" on the speaker chosen in Hub Settings
-// (Speaker Mode), otherwise in the hub voice, even with TTS off. The pause menu stays open.
-function callForHelp() {
-    const say = () => {
-        if (window.NarbeVoiceManager) return window.NarbeVoiceManager.speak('I need help', { force: true });
-        if ('speechSynthesis' in window) {
-            speechSynthesis.cancel();
-            speechSynthesis.speak(new SpeechSynthesisUtterance('I need help'));
-        }
-        return null;
-    };
-    return window.NarbeCommunicationSpeech ? window.NarbeCommunicationSpeech.help(say) : say();
-}
-
-function speak(text) {
-    if (window.NarbeVoiceManager) {
-        return window.NarbeVoiceManager.speak(text);
-    } else if (settings.tts && 'speechSynthesis' in window) {
-        speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(text);
-        speechSynthesis.speak(u);
-    }
-}
-
-function toggleAutoScan(isPause = false) {
-    if (window.NarbeScanManager) {
-        const current = window.NarbeScanManager.getSettings().autoScan;
-        window.NarbeScanManager.setAutoScan(!current);
-        isPause ? refreshPauseMenu() : refreshMenu();
-        startAutoScan(); // Restart logic 
-    }
-}
-
-window.onload = init;
+init();
