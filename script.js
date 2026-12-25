@@ -132,10 +132,11 @@ function showMainMenu(restore) {
 }
 function showGuide() {
     const host = screen('guide');
+    const { auto, scan: move, select } = window.NarbeSwitchInput.hints();
     const instructions = [
         'Take turns placing X and O. Get three in a row across, down or diagonally.',
-        'Press Space to move between empty squares. With Auto Scan, wait for the highlight.',
-        'Press Enter to choose. Pause comes after the last empty square.'
+        auto ? 'Wait for an empty square to light up.' : 'Press ' + move + ' to move between empty squares.',
+        'Press ' + select + ' to choose. Pause comes after the last empty square.'
     ];
     host.innerHTML = '<h2>How to Play</h2>'+instructions.map(t=>'<p>'+t+'</p>').join('');
     showOptions(host,'guide',[action('back','Back',()=>showMainMenu('guide'))]);
